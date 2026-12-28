@@ -2,7 +2,7 @@
    Rasta — Service Worker (PWA offline)
    ========================================================= */
 
-const VERSION = 'rasta-v2';
+const VERSION = 'rasta-v3';
 const PRECACHE = [
   './',
   './index.html',
@@ -20,7 +20,8 @@ const PRECACHE = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/maskable-512.png',
-  './icons/apple-touch-icon.png'
+  './icons/apple-touch-icon.png',
+  './reference/voz-rasta-amostra.mp3'
 ];
 
 self.addEventListener('install', event => {

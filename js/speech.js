@@ -3,10 +3,11 @@
    Motores de voz:
    - google: voz natural online (Google Tradutor)
    - ai: OpenAI TTS (usa a chave da IA avançada)
+   - clone: voz clonada do usuário (ElevenLabs, chave própria)
    - device: voz do aparelho (Web Speech API)
    O perfil escolhe o motor em S.settings.voice.engine:
-   'auto' (google → aparelho), 'google', 'ai' (ai → google → aparelho)
-   ou 'device'.
+   'auto' (google → aparelho), 'google', 'ai' (ai → google → aparelho),
+   'clone' (clone → google → aparelho) ou 'device'.
    ========================================================= */
 
 const Speech = (() => {
@@ -44,11 +45,17 @@ const Speech = (() => {
   /* ---------- Configuração de voz ---------- */
   function voiceSettings() {
     const v = (typeof S !== 'undefined' && S.settings && S.settings.voice) || {};
-    const engines = ['auto', 'google', 'ai', 'device'];
+    const engines = ['auto', 'google', 'ai', 'device', 'clone'];
+    const c = (v.clone && typeof v.clone === 'object') ? v.clone : {};
     return {
       engine: engines.includes(v.engine) ? v.engine : 'auto',
       device: (v.device && typeof v.device === 'object') ? v.device : {},
-      aiVoice: v.aiVoice || 'nova'
+      aiVoice: v.aiVoice || 'nova',
+      clone: {
+        apiKey: String(c.apiKey || ''),
+        voiceId: String(c.voiceId || ''),
+        name: String(c.name || '')
+      }
     };
   }
 
@@ -255,6 +262,203 @@ const Speech = (() => {
     return ok;
   }
 
+  /* ---------- Voz clonada (ElevenLabs) ---------- */
+
+  const CLONE_BASE = 'https://api.elevenlabs.io/v1';
+  const CLONE_MODEL = 'eleven_flash_v2_5';
+  const CLONE_MODEL_FALLBACK = 'eleven_multilingual_v2';
+  const CLONE_DB = 'rasta-voice-cache';
+  const CLONE_STORE = 'clips';
+
+  function cloneConf() {
+    const c = voiceSettings().clone;
+    return { apiKey: c.apiKey.trim(), voiceId: c.voiceId.trim(), name: c.name.trim() || 'Minha voz' };
+  }
+
+  function cloneReady() {
+    const c = cloneConf();
+    return !!(c.apiKey && c.voiceId);
+  }
+
+  /* Cache local (IndexedDB) dos áudios já gerados na voz clonada:
+     economiza créditos e deixa as frases repetidas funcionarem offline. */
+  function cloneDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') { reject(new Error('no-idb')); return; }
+      let req;
+      try { req = indexedDB.open(CLONE_DB, 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(CLONE_STORE)) db.createObjectStore(CLONE_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('idb'));
+    });
+  }
+
+  async function cloneCacheGet(key) {
+    try {
+      const db = await cloneDb();
+      return await new Promise(resolve => {
+        try {
+          const rq = db.transaction(CLONE_STORE, 'readonly').objectStore(CLONE_STORE).get(key);
+          rq.onsuccess = () => resolve((rq.result && rq.result.blob) ? rq.result.blob : null);
+          rq.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+    } catch (e) { return null; }
+  }
+
+  async function cloneCachePut(key, blob) {
+    try {
+      const db = await cloneDb();
+      await new Promise(resolve => {
+        try {
+          const tx = db.transaction(CLONE_STORE, 'readwrite');
+          tx.objectStore(CLONE_STORE).put({ blob, at: Date.now() }, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch (e) { resolve(); }
+      });
+    } catch (e) {}
+  }
+
+  async function cloneCacheClear() {
+    try {
+      const db = await cloneDb();
+      await new Promise(resolve => {
+        try {
+          const tx = db.transaction(CLONE_STORE, 'readwrite');
+          tx.objectStore(CLONE_STORE).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch (e) { resolve(); }
+      });
+    } catch (e) {}
+  }
+
+  function cloneReq(text, lang, c, model, withLang, ctrl) {
+    const url = `${CLONE_BASE}/text-to-speech/${encodeURIComponent(c.voiceId)}?output_format=mp3_44100_128`;
+    const body = {
+      text,
+      model_id: model,
+      voice_settings: { stability: 0.5, similarity_boost: 0.82, style: 0.12, use_speaker_boost: true, speed: 1 }
+    };
+    if (withLang) body.language_code = langPrefix(lang);
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'xi-api-key': c.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+  }
+
+  async function tryClone(text, lang, opts, token) {
+    const c = cloneConf();
+    if (!c.apiKey || !c.voiceId) return false;
+    const cacheKey = `${c.voiceId}|${langPrefix(lang)}|${text}`;
+    let blob = await cloneCacheGet(cacheKey);
+    if (!blob) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      const ctrl = new AbortController();
+      currentAbort = ctrl;
+      const fetchTimer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 15000);
+      try {
+        let res = await cloneReq(text, lang, c, CLONE_MODEL, true, ctrl);
+        if (res && (res.status === 400 || res.status === 422)) {
+          res = await cloneReq(text, lang, c, CLONE_MODEL_FALLBACK, false, ctrl);
+        }
+        if (!res || !res.ok) return false;
+        const type = (res.headers.get('content-type') || '').toLowerCase();
+        if (!/audio|mpeg|mp3|ogg|octet/.test(type)) return false;
+        blob = await res.blob();
+        if (!blob || blob.size < 200) return false;
+        await cloneCachePut(cacheKey, blob);
+      } catch (e) {
+        return false;
+      } finally {
+        clearTimeout(fetchTimer);
+        if (currentAbort === ctrl) currentAbort = null;
+      }
+    }
+    if (token !== speakToken) return false;
+    const url = URL.createObjectURL(blob);
+    currentAudioUrl = url;
+    let ok = false;
+    try {
+      ok = await playAudioSequence([url], opts.slow ? 0.8 : 1, token, () => setTalking(true));
+    } finally {
+      if (token === speakToken) setTalking(false);
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      if (currentAudioUrl === url) currentAudioUrl = null;
+    }
+    return ok;
+  }
+
+  function cloneApiError(res, data) {
+    const err = new Error('api');
+    err.status = res ? res.status : 0;
+    const d = data && data.detail;
+    err.apiMessage = (d && typeof d === 'object' && (d.message || d.status)) || (typeof d === 'string' ? d : '') || (data && data.message) || '';
+    return err;
+  }
+
+  /* Cria uma voz clonada na ElevenLabs a partir de um arquivo de áudio/vídeo. */
+  async function cloneCreate({ file, name, apiKey } = {}) {
+    const key = String(apiKey || '').trim();
+    if (!key) throw new Error('missing_key');
+    if (!file || !file.size) throw new Error('missing_file');
+    const voiceName = String(name || '').trim() || 'Rasta — Minha voz';
+    const fd = new FormData();
+    fd.append('name', voiceName);
+    fd.append('files', file, file.name || 'amostra.mp3');
+    fd.append('remove_background_noise', 'true');
+    fd.append('description', 'Voz do Rasta clonada a partir de uma amostra enviada pelo usuario.');
+    let res;
+    try {
+      res = await fetch(CLONE_BASE + '/voices/add', {
+        method: 'POST',
+        headers: { 'xi-api-key': key },
+        body: fd
+      });
+    } catch (e) { throw new Error('network'); }
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw cloneApiError(res, data);
+    if (!data.voice_id) throw cloneApiError(res, {});
+    return { voiceId: data.voice_id, name: voiceName, requiresVerification: !!data.requires_verification };
+  }
+
+  /* Lista as vozes já existentes na conta ElevenLabs. */
+  async function cloneVoices(apiKey) {
+    const key = String(apiKey || '').trim();
+    if (!key) throw new Error('missing_key');
+    let res;
+    try {
+      res = await fetch(CLONE_BASE + '/voices', { headers: { 'xi-api-key': key } });
+    } catch (e) { throw new Error('network'); }
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw cloneApiError(res, data);
+    return (data.voices || [])
+      .filter(v => v && v.voice_id)
+      .map(v => ({ voiceId: v.voice_id, name: v.name || 'Minha voz', category: v.category || '' }));
+  }
+
+  function cloneErrorText(err) {
+    const status = err && err.status;
+    const msg = String((err && (err.apiMessage || err.message)) || '').toLowerCase();
+    if (err && err.message === 'missing_key') return 'Cole sua chave da API ElevenLabs primeiro. 🔑';
+    if (err && err.message === 'missing_file') return 'Escolha um áudio ou vídeo com a sua voz. 🎙️';
+    if (err && err.message === 'network') return 'Não consegui conectar com a ElevenLabs. Confira a internet. 📡';
+    if (status === 401 || /invalid.*key|api_key|unauthorized/.test(msg)) return 'Chave da ElevenLabs inválida. Confira e tente de novo. 🔑';
+    if (status === 402 || /quota|credit|payment|plan|subscription/.test(msg)) return 'A conta ElevenLabs não tem créditos ou um plano com clonagem de voz. 💳';
+    if (status === 403 || /verif|permission/.test(msg)) return 'A ElevenLabs pediu verificação da voz. Conclua no painel deles e tente de novo. 🛡️';
+    if (status === 429) return 'Muitas tentativas na ElevenLabs. Espere um pouco e tente de novo. ⏳';
+    if (status === 422) return 'A ElevenLabs recusou o áudio. Use de 30 s a 1 min de voz limpa e tente de novo. 🎧';
+    return 'Não consegui clonar agora. Tente de novo em instantes.';
+  }
+
   function tryDevice(text, lang, opts, token) {
     return new Promise(resolve => {
       if (!synth) { resolve(false); return; }
@@ -315,6 +519,8 @@ const Speech = (() => {
       chain.push('google', 'device');
     } else if (engine === 'ai') {
       chain.push('ai', 'google', 'device');
+    } else if (engine === 'clone') {
+      chain.push('clone', 'google', 'device');
     } else {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) chain.push('google');
       chain.push('device');
@@ -326,6 +532,7 @@ const Speech = (() => {
         try {
           if (eng === 'google') ok = await tryGoogle(clean, lang, opts, token);
           else if (eng === 'ai') ok = await tryAi(clean, lang, opts, token);
+          else if (eng === 'clone') ok = await tryClone(clean, lang, opts, token);
           else ok = await tryDevice(clean, lang, opts, token);
         } catch (e) { ok = false; }
         if (token !== speakToken) return false;
@@ -421,6 +628,7 @@ const Speech = (() => {
   return {
     speak, stop, listen, stopListening, isSupported, errorMessage,
     pickVoice, voicesFor,
+    cloneReady, cloneCreate, cloneVoices, cloneErrorText, cloneCacheClear,
     get voices() { return voices; },
     get supported() { return !!synth || typeof Audio !== 'undefined'; },
     get hasDeviceVoices() { return !!synth; }

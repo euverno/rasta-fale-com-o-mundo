@@ -27,7 +27,7 @@ function defaultState() {
     chat: { en: [], es: [] },
     settings: {
       sound: true,
-      voice: { engine: 'auto', device: { en: '', es: '', pt: '' }, aiVoice: 'nova' },
+      voice: { engine: 'auto', device: { en: '', es: '', pt: '' }, aiVoice: 'nova', clone: { apiKey: '', voiceId: '', name: '' } },
       ai: { enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: '' }
     },
     stats: { speakCount: 0, speakScoreSum: 0, greatSpeaks: 0, lessonsDone: 0, testsPassed: 0, correct: 0, answered: 0 },

@@ -322,8 +322,12 @@ const Screens = (() => {
     { id: 'auto', icon: '✨', name: 'Automática', desc: 'Tenta a voz natural online e usa a voz do aparelho se ela falhar. Recomendada.' },
     { id: 'google', icon: '🌐', name: 'Natural online', desc: 'Voz natural do Google Tradutor. Precisa de internet.' },
     { id: 'ai', icon: '🤖', name: 'Voz da IA', desc: 'OpenAI TTS, bem natural. Usa a chave da IA avançada e precisa de internet.' },
-    { id: 'device', icon: '📱', name: 'Do aparelho', desc: 'Voz instalada no aparelho. Funciona offline; o timbre varia conforme o dispositivo.' }
+    { id: 'device', icon: '📱', name: 'Do aparelho', desc: 'Voz instalada no aparelho. Funciona offline; o timbre varia conforme o dispositivo.' },
+    { id: 'clone', icon: '🎙️', name: 'Minha voz', desc: 'Usa a sua voz clonada (ElevenLabs) em inglês, espanhol e português. Precisa da sua chave e de internet na primeira vez; se falhar, cai para a voz natural online.' }
   ];
+  const VOICE_ENGINE_IDS = VOICE_ENGINES.map(e => e.id);
+  const CLONE_SAMPLE_URL = './reference/voz-rasta-amostra.mp3';
+  const CLONE_DEFAULT_NAME = 'Rasta — Minha voz';
 
   const AI_VOICES = [
     { id: 'nova', name: 'Nova', desc: 'feminina, natural e animada' },
@@ -378,6 +382,89 @@ const Screens = (() => {
     </div>`;
   }
 
+  function cloneOf(vs) {
+    const c = (vs && vs.clone) || {};
+    return { apiKey: String(c.apiKey || ''), voiceId: String(c.voiceId || ''), name: String(c.name || '') };
+  }
+
+  function ensureClone() {
+    if (!S.settings.voice) S.settings.voice = { engine: 'auto', device: {}, aiVoice: 'nova', clone: { apiKey: '', voiceId: '', name: '' } };
+    if (!S.settings.voice.clone || typeof S.settings.voice.clone !== 'object') S.settings.voice.clone = { apiKey: '', voiceId: '', name: '' };
+    return S.settings.voice.clone;
+  }
+
+  function cloneKey() { return cloneOf(S.settings.voice).apiKey.trim(); }
+
+  function voiceCloneHTML(vs) {
+    const c = cloneOf(vs);
+    const ready = !!(c.apiKey.trim() && c.voiceId.trim());
+    return `<div class="voice-fields clone-fields">
+      <label>🔑 Chave da API ElevenLabs
+        <input class="type-input type-input-sm" id="cloneKey" type="password" value="${esc(c.apiKey)}" placeholder="sk_..." autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <p class="hint">A chave fica salva só neste aparelho. A clonagem de voz da ElevenLabs precisa de uma conta com esse recurso (normalmente plano pago).</p>
+      <div class="clone-status ${ready ? 'ok' : ''}">${ready ? `✅ Voz pronta: <b>${esc(c.name || 'Minha voz')}</b> <span class="clone-id">${esc(c.voiceId.slice(0, 12))}…</span>` : '🎙️ Nenhuma voz clonada ainda. Use a amostra pronta do Rasta ou envie o seu áudio.'}</div>
+      <div class="clone-actions">
+        <button type="button" class="btn btn-soft btn-sm" data-act="clone-sample">${icon('speaker', 15)} Clonar com a amostra do Rasta</button>
+        <label class="btn btn-ghost btn-sm clone-upload">${icon('mic', 15)} Enviar outro áudio/vídeo<input type="file" id="cloneFile" accept="audio/*,video/*" hidden></label>
+      </div>
+      <p class="hint">A amostra tem ~55 s só com a voz (sem música), extraída do vídeo de referência. Envie apenas a sua voz ou de alguém que autorizou o uso.</p>
+      <div class="clone-manual-wrap">
+        <span class="clone-label">🎙️ Ou use o ID de uma voz que você já criou na ElevenLabs</span>
+        <div class="clone-manual">
+          <input class="type-input type-input-sm" id="cloneVoiceId" type="text" value="${esc(c.voiceId)}" placeholder="voice_id" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button type="button" class="btn btn-soft btn-sm" data-act="clone-save-id">Usar ID</button>
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-act="clone-list">${icon('refresh', 15)} Buscar vozes da minha conta</button>
+      <select class="voice-select" id="cloneVoiceSel" hidden></select>
+      ${ready ? `<button type="button" class="btn btn-ghost btn-sm" data-act="clone-remove">${icon('trash', 15)} Remover voz clonada deste aparelho</button>` : ''}
+    </div>`;
+  }
+
+  function setCloneVoice(voiceId, name) {
+    const cl = ensureClone();
+    cl.voiceId = String(voiceId || '').trim();
+    cl.name = String(name || '').trim() || 'Minha voz';
+    S.settings.voice.engine = 'clone';
+    saveState();
+    App.refresh();
+    UI.toast('Voz clonada definida como padrão! 🎙️', { icon: '✅' });
+    if (S.settings.sound !== false) {
+      const sample = VOICE_TEST[S.profile.lang] || VOICE_TEST.en;
+      setTimeout(() => Speech.speak(sample.text, sample.lang), 420);
+    }
+  }
+
+  async function runCloneFile(file, name) {
+    const key = cloneKey();
+    if (!key) { UI.toast('Cole sua chave da API ElevenLabs primeiro. 🔑'); return; }
+    UI.toast('Clonando sua voz… pode levar alguns segundos. ⏳', { ms: 3200 });
+    try {
+      const res = await Speech.cloneCreate({ file, name: name || CLONE_DEFAULT_NAME, apiKey: key });
+      await Speech.cloneCacheClear();
+      setCloneVoice(res.voiceId, res.name || name || CLONE_DEFAULT_NAME);
+    } catch (err) {
+      UI.toast(Speech.cloneErrorText(err));
+    }
+  }
+
+  async function cloneFromUrl(url) {
+    if (!cloneKey()) { UI.toast('Cole sua chave da API ElevenLabs primeiro. 🔑'); return; }
+    let blob;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('load');
+      blob = await res.blob();
+    } catch (e) {
+      UI.toast('Não consegui carregar a amostra. Confira a internet e tente de novo. 📡');
+      return;
+    }
+    const type = blob.type || 'audio/mpeg';
+    const file = new File([blob], 'rasta-amostra.' + (/mpeg|mp3/.test(type) ? 'mp3' : 'wav'), { type });
+    await runCloneFile(file, CLONE_DEFAULT_NAME);
+  }
+
   function profile() {
     const lang = S.profile.lang;
     const c = COURSES[lang];
@@ -388,7 +475,7 @@ const Screens = (() => {
     const micOk = Speech.isSupported();
     const sndOk = Speech.supported;
     const vs = S.settings.voice || { engine: 'auto', device: {}, aiVoice: 'nova' };
-    const engine = ['auto', 'google', 'ai', 'device'].includes(vs.engine) ? vs.engine : 'auto';
+    const engine = VOICE_ENGINE_IDS.includes(vs.engine) ? vs.engine : 'auto';
     const engineInfo = VOICE_ENGINES.find(e => e.id === engine) || VOICE_ENGINES[0];
     const aiConfigured = !!(ai && String(ai.key || '').trim());
 
@@ -429,11 +516,12 @@ const Screens = (() => {
           <p class="hint engine-desc">${engineInfo.desc}</p>
           ${engine === 'device' ? voiceDeviceRowsHTML({ engine, device: vs.device || {}, aiVoice: vs.aiVoice }) : ''}
           ${engine === 'ai' ? voiceAiFieldsHTML({ aiVoice: vs.aiVoice }, aiConfigured) : ''}
+          ${engine === 'clone' ? voiceCloneHTML(vs) : ''}
           <div class="voice-test-row">
             <button class="btn btn-soft btn-sm" data-act="test-voice">${icon('speaker', 16)} Testar voz</button>
             <span class="hint">Ouve uma frase de exemplo no idioma do seu curso.</span>
           </div>
-          <p class="hint voice-note">🔒 A voz natural online e a voz da IA precisam de internet e enviam só o texto lido para o serviço de voz. A voz do aparelho funciona offline.</p>
+          <p class="hint voice-note">🔒 A voz natural online, a voz da IA e a voz clonada precisam de internet e enviam só o texto lido para o serviço de voz. As chaves ficam salvas só neste aparelho. Depois de gerada, cada frase fica em cache e pode tocar offline. A voz do aparelho funciona sempre offline.</p>
         </div>
       </section>
 
@@ -605,13 +693,14 @@ const Screens = (() => {
     },
     'set-voice-engine': el => {
       const engine = el.dataset.engine;
-      if (!['auto', 'google', 'ai', 'device'].includes(engine)) return;
-      if (!S.settings.voice) S.settings.voice = { engine: 'auto', device: {}, aiVoice: 'nova' };
+      if (!VOICE_ENGINE_IDS.includes(engine)) return;
+      ensureClone();
       S.settings.voice.engine = engine;
       saveState();
       App.refresh();
       const info = VOICE_ENGINES.find(e => e.id === engine) || VOICE_ENGINES[0];
       if (engine === 'ai' && !String(S.settings.ai.key || '').trim()) UI.toast('Ative a IA avançada com sua chave para a voz da IA funcionar. 🔑');
+      else if (engine === 'clone' && !Speech.cloneReady()) UI.toast('Cole sua chave da ElevenLabs e clone sua voz para ativar a “Minha voz”. 🎙️');
       else UI.toast(`Voz: ${info.name} ${info.icon} Toque em “Testar voz” para ouvir.`);
     },
     'test-voice': () => {
@@ -620,8 +709,57 @@ const Screens = (() => {
       if (vs.engine === 'ai' && !String(S.settings.ai.key || '').trim()) {
         UI.toast('Sem a chave da IA, uso a voz natural online ou a do aparelho. 🔑');
       }
+      if (vs.engine === 'clone' && !Speech.cloneReady()) {
+        UI.toast('Configure a chave e clone sua voz para ouvir a “Minha voz”. Por enquanto uso a voz natural online. 🎙️');
+      }
       const sample = VOICE_TEST[S.profile.lang] || VOICE_TEST.en;
       Speech.speak(sample.text, sample.lang);
+    },
+    'clone-sample': () => {
+      if (!cloneKey()) { UI.toast('Cole sua chave da API ElevenLabs primeiro. 🔑'); return; }
+      UI.confirm({
+        title: 'Clonar voz com a amostra do Rasta?',
+        text: 'Vou enviar a amostra de ~55 s (só a voz) para a ElevenLabs criar a sua voz clonada e deixá-la como padrão do Rasta. Confirme que a voz é sua ou que você tem autorização de quem gravou.',
+        confirmLabel: 'Clonar voz',
+        onConfirm: () => cloneFromUrl(CLONE_SAMPLE_URL)
+      });
+    },
+    'clone-save-id': () => {
+      const inp = document.getElementById('cloneVoiceId');
+      const id = inp ? inp.value.trim() : '';
+      if (!id) { UI.toast('Cole o ID da voz (voice_id) que você criou na ElevenLabs. 🎙️'); return; }
+      setCloneVoice(id, 'Minha voz');
+    },
+    'clone-list': async () => {
+      const key = cloneKey();
+      if (!key) { UI.toast('Cole sua chave da API ElevenLabs primeiro. 🔑'); return; }
+      const sel = document.getElementById('cloneVoiceSel');
+      if (!sel) return;
+      sel.hidden = false;
+      sel.disabled = true;
+      sel.innerHTML = '<option value="">Buscando vozes…</option>';
+      try {
+        const list = await Speech.cloneVoices(key);
+        if (!list.length) { sel.innerHTML = '<option value="">Nenhuma voz encontrada na conta</option>'; return; }
+        const cur = cloneOf(S.settings.voice).voiceId;
+        sel.disabled = false;
+        sel.innerHTML = `<option value="">Escolha uma voz da sua conta (${list.length})</option>` +
+          list.map(v => `<option value="${esc(v.voiceId)}" ${v.voiceId === cur ? 'selected' : ''}>${esc(v.name)}${v.category ? ' • ' + esc(v.category) : ''}</option>`).join('');
+      } catch (err) {
+        sel.innerHTML = '<option value="">Não consegui buscar as vozes</option>';
+        sel.disabled = true;
+        UI.toast(Speech.cloneErrorText(err));
+      }
+    },
+    'clone-remove': () => {
+      const cl = ensureClone();
+      cl.voiceId = '';
+      cl.name = '';
+      S.settings.voice.engine = 'auto';
+      saveState();
+      Speech.cloneCacheClear();
+      App.refresh();
+      UI.toast('Voz clonada removida deste aparelho. Voltou para a voz automática.');
     },
     'toggle-ai': () => {
       S.settings.ai.enabled = !S.settings.ai.enabled;
@@ -665,6 +803,7 @@ const Screens = (() => {
     else if (e.target.id === 'aiBase') { S.settings.ai.baseUrl = e.target.value.trim(); saveState(); }
     else if (e.target.id === 'aiModel') { S.settings.ai.model = e.target.value.trim(); saveState(); }
     else if (e.target.id === 'aiKey') { S.settings.ai.key = e.target.value.trim(); saveState(); }
+    else if (e.target.id === 'cloneKey') { ensureClone().apiKey = e.target.value.trim(); saveState(); }
   });
 
   document.addEventListener('change', e => {
@@ -687,6 +826,24 @@ const Screens = (() => {
       S.settings.voice.aiVoice = e.target.value || 'nova';
       saveState();
       UI.toast('Voz da IA salva. 🤖');
+    } else if (e.target.id === 'cloneFile') {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      if (!cloneKey()) { UI.toast('Cole sua chave da API ElevenLabs primeiro. 🔑'); return; }
+      UI.confirm({
+        title: 'Clonar a voz deste arquivo?',
+        text: `Vou enviar “${f.name}” para a ElevenLabs criar uma voz clonada e deixá-la como padrão do Rasta. Confirme que a voz é sua ou que você tem autorização de quem gravou.`,
+        confirmLabel: 'Clonar voz',
+        onConfirm: () => runCloneFile(f, CLONE_DEFAULT_NAME)
+      });
+    } else if (e.target.id === 'cloneVoiceSel') {
+      const sel = e.target;
+      const id = sel.value;
+      if (!id) return;
+      const opt = sel.options[sel.selectedIndex];
+      const name = (opt ? opt.textContent : 'Minha voz').split(' • ')[0];
+      setCloneVoice(id, name);
     }
   });
 

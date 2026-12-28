@@ -15,7 +15,7 @@ Feito em HTML, CSS e JavaScript puros — **sem build, sem dependências, sem se
 - **Prática de fala**: o Rasta escolhe uma palavra/frase, ouve você pelo microfone (ou deixa digitar) e devolve uma nota de 0% a 100% com as palavras certas e as que faltaram.
 - **Conquistas, XP, ofensiva (streak) e meta diária**.
 - **Funciona offline** depois da primeira visita (service worker).
-- **Voz natural**: escolha entre voz natural online (Google Tradutor), voz da IA (OpenAI TTS) ou voz do aparelho — com seleção de voz e teste no Perfil.
+- **Voz natural**: escolha entre voz natural online (Google Tradutor), voz da IA (OpenAI TTS), **Minha voz** (voz clonada na ElevenLabs a partir de uma amostra — inclusive a amostra do Rasta em `reference/voz-rasta-amostra.mp3`) ou voz do aparelho — com seleção de voz e teste no Perfil.
 - **IA avançada opcional** (traga sua própria chave) para conversas livres.
 
 ## 📁 Estrutura
@@ -29,7 +29,7 @@ loro/
 ├── js/
 │   ├── data.js             # cursos, lições, dicionário, conquistas
 │   ├── state.js            # estado, progresso, desafios, avaliação de fala
-│   ├── speech.js           # voz (Google TTS, OpenAI TTS, voz do aparelho) e escuta
+│   ├── speech.js           # voz (Google TTS, OpenAI TTS, voz clonada ElevenLabs, voz do aparelho) e escuta
 │   ├── ui.js               # SVG do Rasta, toasts, sheets, confete
 │   ├── tutor.js            # tutor offline + integração com IA
 │   ├── player.js           # motor de lições e provas
@@ -37,7 +37,7 @@ loro/
 │   ├── screens.js          # onboarding, início, trilha, conquistas, perfil
 │   └── app.js              # roteador, abas e inicialização
 ├── icons/                  # ícones do PWA
-└── reference/              # foto de referência usada para redesenhar o Rasta
+└── reference/              # foto de referência do Rasta e amostra de voz para clonagem
 ```
 
 O Rasta é um SVG original (em `js/ui.js`) inspirado na foto de `reference/rasta-referencia.jpg` — por isso é animável (pisca, fala, acena, muda de humor) e funciona offline.
@@ -99,6 +99,7 @@ No **Perfil → Voz do Rasta** dá para escolher o motor de voz e testar com uma
 - **Automática (recomendada)**: tenta a voz natural online (Google Tradutor) e, se ela falhar ou estiver offline, usa a voz do aparelho.
 - **Natural online**: voz natural do Google Tradutor (`translate.google.com/translate_tts`). Precisa de internet; costuma ser bem menos robótica que as vozes padrão do sistema, principalmente no Windows/Linux/Android.
 - **Voz da IA**: OpenAI TTS (`gpt-4o-mini-tts`) com 8 vozes para escolher (Nova, Shimmer, Coral, Alloy, Sage, Ash, Onyx, Echo). Usa a chave da IA avançada e precisa de internet.
+- **Minha voz (clone)**: usa a sua voz clonada na ElevenLabs. No Perfil, cole sua chave da API ElevenLabs, toque em **Clonar com a amostra do Rasta** (áudio de ~55 s extraído do vídeo de referência, só voz, sem música) ou envie outro áudio/vídeo; também dá para colar um `voice_id` já criado ou buscar as vozes da sua conta. A clonagem instantânea da ElevenLabs exige plano pago (Starter ou superior). Ao clonar, a voz vira o padrão do Rasta e o teste é falado na hora. Cada frase gerada fica em cache no aparelho (IndexedDB) para economizar créditos e funcionar offline nas frases repetidas. Confirme que a voz é sua ou de alguém que autorizou o uso.
 - **Do aparelho**: usa `SpeechSynthesis` do navegador; funciona offline. O app já tenta evitar as vozes robóticas e prioriza vozes naturais/neurais/Google instaladas, mas o timbre varia conforme o dispositivo. Também é possível escolher a voz do aparelho para cada idioma (inglês, espanhol e português).
 
 No modo **Natural online**, a velocidade “devagar” (🐢) usa `playbackRate` para reduzir a velocidade do áudio. Em todos os modos, o Rasta mexe a boca enquanto fala.
@@ -108,9 +109,10 @@ No modo **Natural online**, a velocidade “devagar” (🐢) usa `playbackRate`
 - Todo o progresso (XP, lições, provas, chat, configurações) fica no `localStorage` do aparelho, na chave `loro_state_v1` (o nome interno foi mantido para não perder o progresso de versões anteriores).
 - Nada é enviado a servidores, exceto:
   - as mensagens do chat quando a **IA avançada** está ativa (vão direto para o provedor escolhido);
-  - o **texto lido em voz alta** quando o motor de voz é **Natural online** (vai para o Google Tradutor) ou **Voz da IA** (vai para o provedor de IA configurado). A voz do aparelho não envia texto para nenhum serviço de voz.
+  - o **texto lido em voz alta** quando o motor de voz é **Natural online** (vai para o Google Tradutor), **Voz da IA** (vai para o provedor de IA configurado) ou **Minha voz** (vai para a ElevenLabs com a sua chave); na clonagem, a amostra escolhida é enviada à ElevenLabs. A voz do aparelho não envia texto para nenhum serviço de voz.
+- As chaves da IA avançada e da ElevenLabs ficam somente no `localStorage` deste aparelho, nunca são gravadas no código nem enviadas a outro servidor além do respectivo provedor.
 - **Perfil → Zerar meu progresso** apaga tudo e volta ao onboarding.
-- Áudios/gravações não são armazenados: o microfone só alimenta o reconhecimento de voz do próprio navegador no momento da prática.
+- Áudios/gravações do microfone não são armazenados: o microfone só alimenta o reconhecimento de voz do próprio navegador no momento da prática. A amostra enviada para clonagem é processada pela ElevenLabs, e os áudios gerados pela voz clonada ficam em cache local (IndexedDB) no aparelho; remover a voz clonada limpa esse cache.
 
 ## 🎛️ Como usar
 
@@ -131,7 +133,8 @@ No modo **Natural online**, a velocidade “devagar” (🐢) usa `playbackRate`
 ## ⚠️ Limitações conhecidas
 
 - É um protótipo de aprendizado: o conteúdo é curado (4 lições × 6 cursos) e o tutor offline entende um conjunto de padrões em português; a IA avançada amplia isso.
-- As vozes online (**Natural online** e **Voz da IA**) precisam de internet e podem falhar se o serviço mudar ou bloquear o acesso; nesse caso o app usa a voz do aparelho. A voz do Google Tradutor é um endpoint público sem garantia de disponibilidade.
+- As vozes online (**Natural online**, **Voz da IA** e **Minha voz**) precisam de internet na primeira vez que cada frase é gerada e podem falhar se o serviço mudar, bloquear o acesso ou faltar créditos; nesse caso o app cai para a voz natural online e depois para a voz do aparelho. A voz do Google Tradutor é um endpoint público sem garantia de disponibilidade.
+- A **Minha voz** depende de uma conta ElevenLabs com clonagem de voz (plano pago) e da chave da API; a amostra precisa ter de 30 s a 1 min de voz limpa. A clonagem instantânea não é verificada biometricamente — use só a sua voz ou com autorização.
 - A **Voz da IA** depende de o provedor configurado oferecer `/audio/speech` compatível com OpenAI (a OpenAI oferece; alguns provedores compatíveis só oferecem chat).
 - A qualidade da voz do aparelho e do reconhecimento varia conforme as vozes e o idioma do dispositivo.
 - O app foi desenhado para celular (max-width ~480px), mas funciona em telas maiores.
